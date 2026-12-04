@@ -1,11 +1,14 @@
 // ==UserScript==
 // @name         Peculiar Line Flush
 // @namespace    peculiar-line-flush
-// @version      2.10.20
+// @version      2.10.21
 // @updateURL    https://raw.githubusercontent.com/rigoabell/peculiar-line-flush/main/peculiar-line-flush.user.js
 // @downloadURL  https://raw.githubusercontent.com/rigoabell/peculiar-line-flush/main/peculiar-line-flush.user.js
 // @description  Scan containers in Tampermonkey. Looks up Peculiar Inventory and saves each operator’s daily dashboard to the Line Flush Records folder. Each container row includes the time it was scanned, and each location has its own sheet. EOL scans also update a day-shift workbook and a night-shift workbook. Status is Good under 3 days, Caution from 3 days until 5, and Alert at 5 days and over. Ask to dropzone can prompt before sending an rcCRetStations tote to dz-P-CR-EOL.
 // @author       abelrigm
+// @match        *://*/*
+// @match        http://*/*
+// @match        https://*/*
 // @match        https://peculiar-inventory-na.aka.corp.amazon.com/*
 // @match        https://aft-aging-inventory.na.aftx.amazonoperations.app/*
 // @match        https://aft-aging-inventory.na.aftx.amazonoperations.app/MEM3/*
@@ -43,7 +46,7 @@
     Documents / IOL Assignments / Line Flush Records
   Example: LineFlush_2026-08-28_abelrigm.xlsx
   A night that runs past midnight keeps that same file until 6:00 AM. At 6:00 AM the next file starts.
-  Ask to dropzone is off until it is turned on. The panel remembers that switch and the saved dropzones. When a tote's outer location is rcCRetStations, the panel asks before sending it to dz-P-CR-EOL. A check first opens IT Service Login and selects it. If that page does not open the menu, the script opens the MEM3 menu about a second later, types 147, and the site opens the Move App. A MAASK or oidc.prod.na login page is sent back to the IT Service Login chooser and left there. If the menu asks to continue the current path session, the script opens Yes. Move containers individually then opens job 200.
+  Ask to dropzone is off until it is turned on. The panel remembers that switch and the saved dropzones. When a tote's outer location is rcCRetStations, the panel asks before sending it to dz-P-CR-EOL. A check first opens IT Service Login and selects it. If that page does not open the menu, the script opens the MEM3 menu about a second later, types 147, and the site opens the Move App. Every page opened in Firefox is checked. A MAASK or oidc.prod.na login page is sent to the IT Service Login chooser and left there. Other sites are left alone. If the menu asks to continue the current path session, the script opens Yes. Move containers individually then opens job 200.
   The Dashboard sheet matches the Dashboard screen: totals, each location, then each container with its parent, age, status, and scan time. Each location that was scanned also has its own sheet. Status uses the oldest-units age: Good under 3 days, Caution from 3 days until 5, and Alert at 5 days and over.
   EOL scans (EOL 1–6, AR EOL, BIGs EOL) also update a shift workbook. Day is 6:00 AM–5:59 PM in LineFlush_EOL_YYYY-MM-DD_Day.xlsx. Night is 6:00 PM–5:59 AM in LineFlush_EOL_YYYY-MM-DD_Night.xlsx, named for the evening the shift starts. The Summary sheet reads left to right: the whole shift, the halves, the quarters, then the hour windows. Each window shows the EOL and dropzone mix.
 
@@ -58,7 +61,7 @@
 (function () {
   "use strict";
 
-  const VERSION = "2.10.20";
+  const VERSION = "2.10.21";
   const UPDATE_URL =
     "https://raw.githubusercontent.com/rigoabell/peculiar-line-flush/main/peculiar-line-flush.user.js";
   const SCRIPT_NAME = "Peculiar Line Flush";
@@ -163,6 +166,22 @@
   } catch {
     isTop = false;
   }
+  if (!globalThis.PLF_TEST && isMaaskLoginPage(location.href)) {
+    try { GM_setValue("plf.chooserHold", Date.now()); } catch { /* The chooser still gets this visit. */ }
+    try { rememberDropzone({ step: "maask-back", dropzone: LOGIN_URL, detail: location.hostname }); } catch { /* The redirect still runs. */ }
+    const openChooser = (target) => {
+      try { target.location.replace(LOGIN_URL); }
+      catch { target.location.href = LOGIN_URL; }
+    };
+    if (isTop) openChooser(pageWindow);
+    else {
+      try { openChooser(pageWindow.top); }
+      catch { openChooser(pageWindow); }
+    }
+    return;
+  }
+  const onLineFlushSite = isPeculiar || isMoveApp || isAftMenu || isFcMenu || isLoginChooser;
+  if (!globalThis.PLF_TEST && !onLineFlushSite) return;
   function patchMoveKeyListeners(win) {
     let proto;
     try {
