@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Peculiar Line Flush
 // @namespace    peculiar-line-flush
-// @version      2.10.22
+// @version      2.10.23
 // @updateURL    https://raw.githubusercontent.com/rigoabell/peculiar-line-flush/main/peculiar-line-flush.user.js
 // @downloadURL  https://raw.githubusercontent.com/rigoabell/peculiar-line-flush/main/peculiar-line-flush.user.js
 // @description  Scan containers in Tampermonkey. Looks up Peculiar Inventory and saves each operator’s daily dashboard to the Line Flush Records folder. Each container row includes the time it was scanned, and each location has its own sheet. EOL scans also update a day-shift workbook and a night-shift workbook. Status is Good under 3 days, Caution from 3 days until 5, and Alert at 5 days and over. Ask to dropzone can prompt before sending an rcCRetStations tote to dz-P-CR-EOL.
@@ -46,7 +46,7 @@
     Documents / IOL Assignments / Line Flush Records
   Example: LineFlush_2026-08-28_abelrigm.xlsx
   A night that runs past midnight keeps that same file until 6:00 AM. At 6:00 AM the next file starts.
-  Ask to dropzone is off until it is turned on. The panel remembers that switch and the saved dropzones. When a tote's outer location is rcCRetStations and it has not been dropped at dz-P-CR-EOL, the panel asks every time it is scanned. A check first opens IT Service Login and selects it. If that page does not open the menu, the script opens the MEM3 menu about a second later, types 147, and the site opens the Move App. Every page opened in Firefox is checked. A MAASK or oidc.prod.na login page is sent to the IT Service Login chooser and left there. Other sites are left alone. If the menu asks to continue the current path session, the script opens Yes. Move containers individually then opens job 200.
+  Ask to dropzone is off until it is turned on. The panel remembers that switch and the saved dropzones. When a tote's outer location is rcCRetStations and it has not been dropped at dz-P-CR-EOL, the panel asks every time it is scanned. A check first opens IT Service Login and selects it. If that page does not open the menu, the script opens the MEM3 menu about a second later, types 147, and the site opens the Move App. Every page opened in Firefox is checked. A MAASK or oidc.prod.na login page is sent to the IT Service Login chooser and left there. Other sites are left alone. A Move App tab the user opened stays open after they dropzone a tote themselves. The tab the script opened still closes after its own drop. If the menu asks to continue the current path session, the script opens Yes. Move containers individually then opens job 200.
   The Dashboard sheet matches the Dashboard screen: totals, each location, then each container with its parent, age, status, and scan time. Each location that was scanned also has its own sheet. Status uses the oldest-units age: Good under 3 days, Caution from 3 days until 5, and Alert at 5 days and over.
   EOL scans (EOL 1–6, AR EOL, BIGs EOL) also update a shift workbook. Day is 6:00 AM–5:59 PM in LineFlush_EOL_YYYY-MM-DD_Day.xlsx. Night is 6:00 PM–5:59 AM in LineFlush_EOL_YYYY-MM-DD_Night.xlsx, named for the evening the shift starts. The Summary sheet reads left to right: the whole shift, the halves, the quarters, then the hour windows. Each window shows the EOL and dropzone mix.
 
@@ -61,7 +61,7 @@
 (function () {
   "use strict";
 
-  const VERSION = "2.10.22";
+  const VERSION = "2.10.23";
   const UPDATE_URL =
     "https://raw.githubusercontent.com/rigoabell/peculiar-line-flush/main/peculiar-line-flush.user.js";
   const SCRIPT_NAME = "Peculiar Line Flush";
@@ -2661,6 +2661,14 @@
     return { ok: true, error: "" };
   }
 
+  function moveTabShouldClose(state) {
+    if (state?.success !== true || state?.armed !== true) return false;
+    if (state?.scriptOwned !== true) return false;
+    if (state?.working === true) return false;
+    if (state?.pending === true) return false;
+    return true;
+  }
+
   function moveIsScanPage(href, title) {
     if (/404|not found/i.test(cellText(title))) return false;
     try {
@@ -2799,6 +2807,7 @@
     } else {
       GM_setValue("plf.menuDrive", 0);
     }
+    GM_setValue("plf.scriptMoveOpen", { t: Date.now() });
     GM_setValue(KEYS.dropzoneTried, { href, t: Date.now() });
     GM_setValue(KEYS.dropzoneNudge, Date.now());
     rememberDropzone({ step: "opening", dropzone: href });
@@ -3414,6 +3423,30 @@
   let moveBeatTimer = 0;
   let moveDrainTimer = 0;
   const moveTabId = Math.random().toString(36).slice(2);
+  let moveArmedClose = false;
+  let moveOwnedByScript = false;
+  function scriptMoveTabOwned() {
+    try {
+      if (sessionStorage.getItem("plf.scriptMoveOwner") === "1") return true;
+    } catch {
+      /* This tab cannot keep its own mark. */
+    }
+    const offer = GM_getValue("plf.scriptMoveOpen", null);
+    if (!offer || offer.owner || Date.now() - Number(offer.t) > 20000) return false;
+    GM_setValue("plf.scriptMoveOpen", { ...offer, owner: moveTabId });
+    const held = GM_getValue("plf.scriptMoveOpen", null);
+    if (!held || held.owner !== moveTabId) return false;
+    try { sessionStorage.setItem("plf.scriptMoveOwner", "1"); } catch { /* The next page in this tab still has the claim. */ }
+    return true;
+  }
+  function scriptedDropPending() {
+    const pack = GM_getValue(KEYS.dropzoneQueue, null);
+    const cursor = Number(GM_getValue(KEYS.dropzoneCursor, 0)) || 0;
+    return (Array.isArray(pack?.jobs) ? pack.jobs : []).some((job) => job && Number(job.n) > cursor);
+  }
+  function armMoveClose() {
+    if (!moveSuccessOnScreen()) moveArmedClose = true;
+  }
   function moveSuccessOnScreen() {
     const nodes = document.querySelectorAll("span.success-step-value");
     for (const node of nodes) {
@@ -3422,13 +3455,9 @@
     return false;
   }
   async function closeMoveTabWhenDone() {
+    if (!moveOwnedByScript) return;
     const succeeded = moveSuccessOnScreen();
-    if (Number(GM_getValue("plf.moveCheckHold", 0)) > 0 && !succeeded) return;
-    const pack = GM_getValue(KEYS.dropzoneQueue, null);
-    const cursor = Number(GM_getValue(KEYS.dropzoneCursor, 0)) || 0;
-    const pending = (Array.isArray(pack?.jobs) ? pack.jobs : []).filter((job) => job && Number(job.n) > cursor);
-    if (pending.length && !succeeded) return;
-    if (!moveSawJob && !succeeded && Date.now() - moveWorkerAt < 8000) return;
+    if (!succeeded) return;
     if (closeMoveTabWhenDone.closing) return;
     closeMoveTabWhenDone.closing = true;
     clearInterval(moveBeatTimer);
@@ -3504,14 +3533,24 @@
   function startMoveDropzoneWorker() {
     if (!moveWorkerStarted) {
       moveWorkerStarted = true;
+      moveOwnedByScript = scriptMoveTabOwned();
       moveWorkerAt = Date.now();
       blockFcMenuOpen();
+      const maybeCloseMoveTab = () => {
+        if (closeMoveTabWhenDone.closing) return true;
+        armMoveClose();
+        if (!moveTabShouldClose({
+          success: moveSuccessOnScreen(),
+          armed: moveArmedClose,
+          working: drainDropzones.working === true,
+          scriptOwned: moveOwnedByScript === true,
+          pending: scriptedDropPending(),
+        })) return false;
+        closeMoveTabWhenDone();
+        return true;
+      };
       const beat = () => {
-        if (closeMoveTabWhenDone.closing) return;
-        if (moveSuccessOnScreen() && !drainDropzones.working) {
-          closeMoveTabWhenDone();
-          return;
-        }
+        if (maybeCloseMoveTab()) return;
         disarmFcMenuControls();
         noteMoveLanded();
         GM_setValue(KEYS.dropzoneHeartbeat, Date.now());
@@ -3525,7 +3564,10 @@
       };
       beat();
       moveBeatTimer = setInterval(beat, HEARTBEAT_MS);
-      moveDrainTimer = setInterval(() => drainDropzones(), 1000);
+      moveDrainTimer = setInterval(() => {
+        if (maybeCloseMoveTab()) return;
+        drainDropzones();
+      }, 1000);
       GM_addValueChangeListener(KEYS.dropzoneQueue, () => {
         drainDropzones();
       });
@@ -5453,6 +5495,7 @@
       GM_setValue("plf.menuHostAt", 0);
       GM_setValue("plf.itServiceAt", 0);
       GM_setValue("plf.moveCheckHold", now);
+      GM_setValue("plf.scriptMoveOpen", { t: Date.now() });
       rememberDropzone({ step: "check-click", dropzone: LOGIN_URL });
       try {
         GM_openInTab(LOGIN_URL, { active: true, insert: true, setParent: true });
@@ -6127,6 +6170,7 @@
     if (!document.documentElement) document.addEventListener("DOMContentLoaded", tryClick, { once: true });
   }
   if (!leaveMaaskLogin()) watchItServiceLogin();
+  if (isTop && (isMoveApp || isAftMenu || isFcMenu || isLoginChooser)) scriptMoveTabOwned();
 
   if (isPeculiar) {
     let armed = false;
