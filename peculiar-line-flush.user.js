@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Peculiar Line Flush
 // @namespace    peculiar-line-flush
-// @version      2.10.23
+// @version      2.10.24
 // @updateURL    https://raw.githubusercontent.com/rigoabell/peculiar-line-flush/main/peculiar-line-flush.user.js
 // @downloadURL  https://raw.githubusercontent.com/rigoabell/peculiar-line-flush/main/peculiar-line-flush.user.js
 // @description  Scan containers in Tampermonkey. Looks up Peculiar Inventory and saves each operator’s daily dashboard to the Line Flush Records folder. Each container row includes the time it was scanned, and each location has its own sheet. EOL scans also update a day-shift workbook and a night-shift workbook. Status is Good under 3 days, Caution from 3 days until 5, and Alert at 5 days and over. Ask to dropzone can prompt before sending an rcCRetStations tote to dz-P-CR-EOL.
@@ -46,7 +46,7 @@
     Documents / IOL Assignments / Line Flush Records
   Example: LineFlush_2026-08-28_abelrigm.xlsx
   A night that runs past midnight keeps that same file until 6:00 AM. At 6:00 AM the next file starts.
-  Ask to dropzone is off until it is turned on. The panel remembers that switch and the saved dropzones. When a tote's outer location is rcCRetStations and it has not been dropped at dz-P-CR-EOL, the panel asks every time it is scanned. A check first opens IT Service Login and selects it. If that page does not open the menu, the script opens the MEM3 menu about a second later, types 147, and the site opens the Move App. Every page opened in Firefox is checked. A MAASK or oidc.prod.na login page is sent to the IT Service Login chooser and left there. Other sites are left alone. A Move App tab the user opened stays open after they dropzone a tote themselves. The tab the script opened still closes after its own drop. If the menu asks to continue the current path session, the script opens Yes. Move containers individually then opens job 200.
+  Ask to dropzone is off until it is turned on. The panel remembers that switch and the saved dropzones. When a tote's outer location is rcCRetStations, the panel asks to dropzone it on every scan, including a tote that was scanned before. A check first opens IT Service Login and selects it. If that page does not open the menu, the script opens the MEM3 menu about a second later, types 147, and the site opens the Move App. Every page opened in Firefox is checked. A MAASK or oidc.prod.na login page is sent to the IT Service Login chooser and left there. Other sites are left alone. A Move App tab the user opened stays open after they dropzone a tote themselves. The tab the script opened still closes after its own drop. If the menu asks to continue the current path session, the script opens Yes. Move containers individually then opens job 200.
   The Dashboard sheet matches the Dashboard screen: totals, each location, then each container with its parent, age, status, and scan time. Each location that was scanned also has its own sheet. Status uses the oldest-units age: Good under 3 days, Caution from 3 days until 5, and Alert at 5 days and over.
   EOL scans (EOL 1–6, AR EOL, BIGs EOL) also update a shift workbook. Day is 6:00 AM–5:59 PM in LineFlush_EOL_YYYY-MM-DD_Day.xlsx. Night is 6:00 PM–5:59 AM in LineFlush_EOL_YYYY-MM-DD_Night.xlsx, named for the evening the shift starts. The Summary sheet reads left to right: the whole shift, the halves, the quarters, then the hour windows. Each window shows the EOL and dropzone mix.
 
@@ -61,7 +61,7 @@
 (function () {
   "use strict";
 
-  const VERSION = "2.10.23";
+  const VERSION = "2.10.24";
   const UPDATE_URL =
     "https://raw.githubusercontent.com/rigoabell/peculiar-line-flush/main/peculiar-line-flush.user.js";
   const SCRIPT_NAME = "Peculiar Line Flush";
@@ -2416,16 +2416,8 @@
     return { container: id, dropzone: STATIONS_DROPZONE };
   }
 
-  function dropAskBlocked(containerId, state) {
-    const id = cellText(containerId).toLowerCase();
-    if (!id) return true;
-    const holdId = cellText(state?.holdContainer).toLowerCase();
-    const currentId = cellText(state?.currentContainer).toLowerCase();
-    const phase = cellText(state?.phase);
-    const waiting = state?.waiting === true;
-    const inFlight = waiting && holdId === id && phase !== "failed";
-    const showingAsk = !waiting && currentId === id;
-    return inFlight || showingAsk;
+  function dropAskBlocked() {
+    return false;
   }
 
   function normalizeSavedDropzones(list) {
@@ -5363,28 +5355,25 @@
     function maybeAskDropzone(containerId, result) {
       const ask = dzAsk.checked === true;
       const outer = priorOuterLabel(outerLocationLabel(result), rememberedPrior(containerId));
-      const offer = stationsDropPrompt(ask, outerLocationLabel(result), containerId);
-      const blocked = offer ? dropAskBlocked(containerId, {
-        holdContainer: dropHold?.container,
-        currentContainer: dropPromptCurrent?.container,
-        phase: dropPhase,
-        waiting: dropWaitingClose,
-      }) : false;
+      const liveOuter = outerLocationLabel(result);
+      const offer = stationsDropPrompt(ask, liveOuter, containerId);
       rememberDropzone({
         container: cellText(containerId),
-        outer,
+        outer: outer || liveOuter,
         ask,
         dropzone: offer?.dropzone || "",
-        step: blocked ? "in-flight" : offer ? "asked" : ask ? "skipped" : "off",
+        step: offer ? "asked" : ask ? "skipped" : "off",
       });
-      if (!offer || blocked) return;
-      if (dropPhase === "failed") hideDropPrompt();
+      if (!offer || dropAskBlocked()) return;
       const sameId = cellText(containerId).toLowerCase();
+      const sameHold = dropHold && cellText(dropHold.container).toLowerCase() === sameId;
+      const samePrompt = dropPromptCurrent && cellText(dropPromptCurrent.container).toLowerCase() === sameId;
+      if (sameHold || samePrompt || dropPhase === "failed") hideDropPrompt();
       for (let i = dropPromptQueue.length - 1; i >= 0; i--) {
         if (cellText(dropPromptQueue[i]?.container).toLowerCase() === sameId) dropPromptQueue.splice(i, 1);
       }
       forgetQueuedContainer(containerId);
-      dropPromptQueue.push({ ...offer, outer: outerLocationLabel(result) });
+      dropPromptQueue.unshift({ ...offer, outer: liveOuter });
       showDropPrompt();
     }
     function finishDropPrompt(accept) {
